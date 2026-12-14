@@ -6717,6 +6717,39 @@ async def create_variant(request: VariantCreate, user: dict = Depends(require_pe
     del variant_doc["_id"]
     return variant_doc
 
+@api_router.post("/items/{item_id}/default-variant")
+async def ensure_default_variant(item_id: str, user: dict = Depends(get_current_user)):
+    tenant_id = get_tenant_id(user)
+    item = await db.items.find_one({"id": item_id, "tenant_id": tenant_id, "is_deleted": {"$ne": True}}, {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    existing = await db.variants.find_one({"item_id": item_id, "tenant_id": tenant_id}, {"_id": 0})
+    if existing:
+        return existing
+    now = datetime.now(timezone.utc).isoformat()
+    variant_doc = {
+        "id": str(uuid.uuid4()),
+        "tenant_id": tenant_id,
+        "item_id": item_id,
+        "sku": item.get("sku") or "",
+        "barcode": item.get("barcode") or "",
+        "size": item.get("size") or "",
+        "color": item.get("color") or "",
+        "cost_price": item.get("cost_price") or 0,
+        "selling_price": item.get("selling_price") or item.get("mrp") or 0,
+        "mrp": item.get("mrp") or 0,
+        "current_stock": 0,
+        "created_at": now
+    }
+    await db.variants.insert_one(variant_doc)
+    await db.central_stock.insert_one({
+        "id": str(uuid.uuid4()), "tenant_id": tenant_id, "item_id": item_id,
+        "variant_id": variant_doc["id"], "warehouse_id": None, "quantity": 0,
+        "created_at": now, "updated_at": now
+    })
+    variant_doc.pop("_id", None)
+    return variant_doc
+
 @api_router.put("/variants/{variant_id}")
 async def update_variant(variant_id: str, request: VariantCreate, user: dict = Depends(require_permission("items"))):
     tenant_id = get_tenant_id(user)
@@ -41624,6 +41657,22 @@ async def get_protection_violations(
     except Exception as e:
         logger.error(f"Error getting violations: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.get("/export-download/{filename}")
+async def export_download(filename: str, token: str = ""):
+    from fastapi.responses import FileResponse
+    import secrets as _secrets
+    export_dir = Path("/app/exports")
+    token_file = export_dir / ".token"
+    if filename not in ("erp_full_export.zip", "erp_uploads_images.zip") or not token_file.exists():
+        raise HTTPException(status_code=404, detail="Not found")
+    if not _secrets.compare_digest(token, token_file.read_text().strip()):
+        raise HTTPException(status_code=403, detail="Invalid token")
+    path = export_dir / filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Export not ready")
+    return FileResponse(path, filename=filename, media_type="application/zip")
+
 
 
 # Include router FIRST so API endpoints take precedence over static files

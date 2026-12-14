@@ -234,7 +234,7 @@ export default function PurchaseInvoicesPage() {
           api('/api/suppliers/with-ledgers').catch(() => api('/api/suppliers'))
         ),
         fetchWithCache('stores', () => api('/api/stores')),
-        fetchWithCache('variants', () => api('/api/variants')),
+        Promise.resolve(null),
         fetchWithCache('items', () => api('/api/items')),
         api('/api/purchase-invoices/deleted').catch(() => [])
       ]);
@@ -242,8 +242,9 @@ export default function PurchaseInvoicesPage() {
       setInvoices(d1);
       setSuppliers(d2);
       setStores(d3);
-      setVariants(d4);
-      setItems(d5);
+      const itemList = Array.isArray(d5) ? d5 : (d5?.items || []);
+      setItems(itemList);
+      setVariants(itemList.flatMap(i => (i.variants || []).map(v => ({ ...v, item_id: v.item_id || i.id }))));
       setDeletedInvoices(d6);
     } catch (err) {
       console.error(err);
@@ -544,6 +545,27 @@ export default function PurchaseInvoicesPage() {
 
   const addLineItem = () => {
     setLineItems([...lineItems, { ...emptyLineItem }]);
+  };
+
+  const liveItemIds = new Set(items.map(i => i.id));
+  const productOptions = [
+    ...variants.filter(v => liveItemIds.has(v.item_id)),
+    ...items.filter(i => !variants.some(v => v.item_id === i.id))
+      .map(i => ({ id: `item:${i.id}`, item_id: i.id, sku: i.sku || 'Default' }))
+  ];
+
+  const selectProduct = async (idx, value) => {
+    if (!value.startsWith('item:')) return updateLineItem(idx, 'variant_id', value);
+    try {
+      const v = await api(`/api/items/${value.slice(5)}/default-variant`, { method: 'POST' });
+      setVariants(prev => [...prev.filter(x => x.id !== v.id), v]);
+      const updated = [...lineItems];
+      updated[idx] = { ...updated[idx], variant_id: v.id, item_id: v.item_id, rate: v.cost_price || v.selling_price || 0 };
+      setLineItems(updated);
+      recalcTotals(updated, form);
+    } catch (err) {
+      toast.error(err.message || 'Could not select product');
+    }
   };
 
   const updateLineItem = (idx, field, value) => {
@@ -1277,10 +1299,11 @@ export default function PurchaseInvoicesPage() {
                           <div className="col-span-3">
                             <Label className="text-xs">Product *</Label>
                             <div className="flex gap-1">
-                              <Select value={li.variant_id} onValueChange={(v) => updateLineItem(idx, 'variant_id', v)}>
-                                <SelectTrigger className="flex-1"><SelectValue placeholder="Select product" /></SelectTrigger>
+                              <Select key={`${idx}-${li.variant_id || 'none'}`} value={li.variant_id} onValueChange={(v) => selectProduct(idx, v)}>
+                                <SelectTrigger className="flex-1" data-testid={`purchase-product-select-${idx}`}><SelectValue placeholder="Select product" /></SelectTrigger>
                                 <SelectContent>
-                                  {variants.map(v => <SelectItem key={v.id} value={v.id}>{getVariantDisplay(v)}</SelectItem>)}
+                                  {productOptions.length === 0 && <div className="px-3 py-2 text-sm text-muted-foreground">No products found. Click + to add one.</div>}
+                                  {productOptions.map(v => <SelectItem key={v.id} value={v.id} data-testid={`purchase-product-option-${v.id}`}>{getVariantDisplay(v)}</SelectItem>)}
                                 </SelectContent>
                               </Select>
                               <Button type="button" size="icon" variant="outline" className="h-10 w-10 shrink-0" onClick={() => setShowAddProduct(true)} title="Add Product">

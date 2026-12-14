@@ -90,3 +90,8 @@ Build an enterprise-grade ERP system with comprehensive features for retail busi
 ## Known Issues
 1. ~~Purchase Orders link not visible for some users~~ - **RESOLVED**: Visible for superadmin. Non-superadmin users need `purchase_orders` permission in RBAC
 2. Large server.py file (41K+ lines) with duplicate code from modular routers - needs cleanup
+
+## 2026-12-14 — Purchase dropdown fix
+- Root cause: Purchase Invoice product dropdown listed raw /api/variants (needs `items` permission, included orphan variants of deleted items shown as "Item - xxxx"), and items created without variants never appeared.
+- Fix: dropdown now built from /api/items (live items + their variants); items with no variant are listed and, on select, call new idempotent `POST /api/items/{item_id}/default-variant`.
+- Verified in UI: new item visible -> selected -> invoice created -> stock updated.
